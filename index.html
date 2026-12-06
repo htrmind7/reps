@@ -112,6 +112,9 @@ const DEFAULT_EX = {
   jambes: ['Squat', 'Presse à cuisses', 'Fentes', 'Leg curl', 'Leg extension', 'Mollets debout'],
   abdos: ['Crunch', 'Relevé de jambes', 'Gainage', 'Roue abdominale'],
 };
+/** Visits imported without a known muscle group are stored with group 'salle'. */
+const groupName = (g) => GROUPS[g] || 'Salle';
+const SOURCE_NOTE = { trainlab: 'Importé de Trainlab (sans charges)', basicfit: 'Visite Basic-Fit · groupe non renseigné' };
 const MEASURES = { waist: 'Taille', chest: 'Poitrine', arm: 'Bras', thigh: 'Cuisse', hips: 'Hanches' };
 const TABS = [['today', 'Aujourd’hui'], ['progress', 'Progrès'], ['history', 'Historique']];
 const DAY = 86400000;
@@ -313,7 +316,7 @@ function weekStrip() {
     const date = iso(new Date(ts(todayIso()) - i * DAY));
     const ss = state.sessions.filter((s) => s.date === date);
     const label = new Date(ts(date)).toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '');
-    const tag = ss.length ? ss.map((x) => GROUPS[x.group].slice(0, 3)).join('+') : '·';
+    const tag = ss.length ? ss.map((x) => groupName(x.group).slice(0, 3)).join('+') : '·';
     cells.push(`<div class="wd ${ss.length ? 'on' : ''} ${i === 0 ? 'today' : ''}"><span>${label}</span><b>${tag}</b></div>`);
   }
   return `<div class="week">${cells.join('')}</div>`;
@@ -511,7 +514,7 @@ function viewHistory() {
   for (let d = 1; d <= nDays; d++) {
     const date = `${histMonth}-${String(d).padStart(2, '0')}`;
     const ss = byDate[date];
-    const tag = ss ? GROUPS[ss[0].group].slice(0, 3) + (ss.length > 1 ? '+' : '') : '';
+    const tag = ss ? groupName(ss[0].group).slice(0, 3) + (ss.length > 1 ? '+' : '') : '';
     const cls = [ss ? 'on' : '', date === todayIso() ? 'today' : '', date === histDay ? 'sel' : '', date > todayIso() ? 'fut' : ''].join(' ');
     cells += `<button class="day ${cls}" data-act="day" data-date="${date}"${ss ? '' : ' disabled'}><b>${d}</b><span>${tag}</span></button>`;
   }
@@ -523,7 +526,7 @@ function viewHistory() {
     const byEx = {};
     s.sets.forEach((x) => (byEx[x.ex] ||= []).push(`${fmt(x.w)}×${x.r}`));
     const detail = Object.entries(byEx).map(([e, v]) => `${esc(e)} ${v.join(' ')}`).join(' · ');
-    return `<div class="sess"><b>${niceDate(s.date)}</b> <span class="acc">${GROUPS[s.group]}</span> ${s.sets.length ? `<span class="mute">≈ ${sessionKcal(s)} kcal</span>` : ''}<p>${s.sets.length ? detail : s.exos ? esc(s.exos.join(' · ')) : 'Importé de Trainlab (sans charges)'}</p></div>`;
+    return `<div class="sess"><b>${niceDate(s.date)}</b> <span class="acc">${groupName(s.group)}</span> ${s.sets.length ? `<span class="mute">≈ ${sessionKcal(s)} kcal</span>` : ''}<p>${s.sets.length ? detail : s.exos ? esc(s.exos.join(' · ')) : SOURCE_NOTE[s.imported] || 'Sans détail'}</p></div>`;
   }).join('');
   const nextOff = histMonth >= todayIso().slice(0, 7);
 
