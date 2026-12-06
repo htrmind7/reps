@@ -81,6 +81,7 @@ td:nth-child(2){text-align:right;font-weight:700;font-size:18px}td:nth-child(3){
 .day.on{background:var(--acc);color:var(--acc-ink)}
 .day.today{border-color:var(--text)}.day.sel{outline:2px solid var(--text);outline-offset:1px}
 .day.fut{opacity:.4}
+.proj{stroke:var(--acc);stroke-width:3;stroke-dasharray:2 7;opacity:.75}
 .sess{padding:14px 0;border-bottom:1px solid var(--line)}
 .sess b{text-transform:capitalize}.sess p{margin:4px 0 0;font-size:13px;color:var(--mute)}
 select{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;width:100%;margin-bottom:14px}
@@ -168,7 +169,7 @@ function logSet(group, ex) {
   if (!(d.w >= 0) || !(d.r > 0)) return;
   let s = todaySession(group);
   if (!s) state.sessions.push((s = { date: todayIso(), group, sets: [] }));
-  s.sets.push({ ex, w: d.w, r: d.r });
+  s.sets.push({ ex, w: d.w, r: d.r, t: Date.now() });
   save(); buzz(); render();
 }
 function removeSet(group, ex, i) {
@@ -177,6 +178,51 @@ function removeSet(group, ex, i) {
   s.sets.splice(mine[i][1], 1);
   if (!s.sets.length) state.sessions.splice(state.sessions.indexOf(s), 1);
   save(); render();
+}
+const MET = 5; // weight training, moderate to vigorous (Compendium of Physical Activities: 3.5 light - 6 vigorous)
+/** Session length from set timestamps; long pauses count for 10 min max. Falls back to 2.5 min per set. */
+function sessionMinutes(s) {
+  const t = s.sets.map((x) => x.t).filter(Boolean).sort((a, b) => a - b);
+  if (t.length < 2 || t.length < s.sets.length) return Math.min(150, s.sets.length * 2.5);
+  let ms = 60000;
+  for (let i = 1; i < t.length; i++) ms += Math.min(t[i] - t[i - 1], 10 * 60000);
+  return Math.min(150, Math.max(ms / 60000, s.sets.length * 1.5));
+}
+function bodyKgAt(date) {
+  const before = state.weights.filter((w) => w.date <= date).slice(-1)[0] || state.weights[0];
+  return before ? before.kg : 75;
+}
+function sessionKcal(s) {
+  return Math.round(MET * bodyKgAt(s.date) * (sessionMinutes(s) / 60));
+}
+const kcalFmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ' ');
+/** Least-squares line over [x, y] points. */
+function linreg(pts) {
+  const n = pts.length;
+  const mx = pts.reduce((a, p) => a + p[0], 0) / n, my = pts.reduce((a, p) => a + p[1], 0) / n;
+  const sxx = pts.reduce((a, p) => a + (p[0] - mx) ** 2, 0);
+  const sxy = pts.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0);
+  return sxx ? sxy / sxx : 0;
+}
+/** Linear projection of the 7-day average weight from the last 8 weeks; null when data is too thin. */
+function projectWeight() {
+  const pts = smoothed();
+  const last = pts[pts.length - 1];
+  if (!last) return null;
+  const recent = pts.filter((p) => ts(p.date) >= ts(last.date) - 56 * DAY);
+  if (recent.length < 5 || ts(last.date) - ts(recent[0].date) < 14 * DAY) return null;
+  const perWeek = linreg(recent.map((p) => [ts(p.date) / DAY, p.avg])) * 7;
+  return { perWeek, from: last.avg, lastTs: ts(last.date), at: (w) => last.avg + perWeek * w };
+}
+const MEASURE_GROUP = { arm: 'bras', thigh: 'jambes', hips: 'jambes', chest: 'pecs' };
+function projectMeasure(key) {
+  const list = state.measures.filter((m) => m[key] != null).sort((a, b) => a.date.localeCompare(b.date));
+  const last = list[list.length - 1];
+  if (!last) return null;
+  const recent = list.filter((m) => ts(m.date) >= ts(last.date) - 120 * DAY);
+  if (recent.length < 2 || ts(last.date) - ts(recent[0].date) < 21 * DAY) return null;
+  const perWeek = linreg(recent.map((m) => [ts(m.date) / DAY, m[key]])) * 7;
+  return { perWeek, from: last[key], at: (w) => last[key] + perWeek * w };
 }
 function setWeight(kg) {
   state.weights = state.weights.filter((w) => w.date !== todayIso());
@@ -206,7 +252,7 @@ function chart(series, h = 170) {
     const d = s.pts.map((p, i) => `${i ? 'L' : 'M'}${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join('');
     return `<path class="line ${s.cls}" d="${d}"/>`;
   }).join('');
-  const last = series[series.length - 1].pts.slice(-1)[0];
+  const last = series.filter((s) => s.cls !== 'proj').pop().pts.slice(-1)[0];
   return `<svg class="chart" viewBox="0 0 ${W} ${h}">${paths}
     <circle cx="${sx(last[0])}" cy="${sy(last[1])}" r="5" fill="var(--acc)"/>
     <text class="lbl" x="10" y="${h - 2}">${fmt(lo, 1)}</text><text class="lbl" x="10" y="10">${fmt(hi, 1)}</text></svg>`;
@@ -257,7 +303,8 @@ function viewGroup(g) {
       </div></div>`;
   }).join('');
   return `<div class="top"><button class="back" data-act="back">‹</button><div><h1>${GROUPS[g]}</h1>
-    <span class="mute">${last ? `dernière séance : ${ago(daysAgo(last))}` : 'première séance'}</span></div></div>
+    <span class="mute">${last ? `dernière séance : ${ago(daysAgo(last))}` : 'première séance'}</span>
+    ${sess ? `<br><span class="acc">≈ ${sessionKcal(sess)} kcal · ${Math.round(sessionMinutes(sess))} min</span>` : ''}</div></div>
     ${cards}<div class="add"><input id="newEx" placeholder="+ Ajouter un exercice" enterkeyhint="done"></div>`;
 }
 
@@ -278,11 +325,18 @@ function subWeight() {
     const perMonth = ((last.avg - ref.avg) / span) * 30;
     trend = `<span class="${perMonth > 0 ? 'up' : 'down'}">${perMonth > 0 ? '+' : ''}${fmt(perMonth, 1)} kg / mois</span>`;
   }
+  const proj = projectWeight();
+  const rowsP = proj ? [4, 8, 12].map((w) => `<tr><td>${w} semaines <span class="mute">· ${new Date(proj.lastTs + w * 7 * DAY).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</span></td><td>${fmt(proj.at(w), 1)} kg</td></tr>`).join('') : '';
+  const projCard = proj
+    ? `<h2>Projection</h2><p class="mute" style="margin:0 0 6px">${Math.abs(proj.perWeek) < 0.05 ? 'Ton poids est stable.' : `Si tu continues comme ça (${proj.perWeek > 0 ? '+' : ''}${fmt(proj.perWeek, 2)} kg / semaine) :`}</p><table>${rowsP}</table>
+       <p class="mute" style="font-size:12px">Droite tracée sur les 8 dernières semaines. Indicatif : ça ralentit avec le temps.</p>`
+    : '<h2>Projection</h2><p class="mute">Il faut au moins 5 pesées sur 2 semaines.</p>';
   return `<div class="big">${fmt(last.avg, 1)}<small>kg</small></div><div class="trend">${trend} · moyenne 7 jours</div>
     ${chart([
       { cls: 'raw', pts: pts.map((p) => [ts(p.date), p.raw]) },
       { cls: 'smooth', pts: pts.map((p) => [ts(p.date), p.avg]) },
-    ])}`;
+      ...(proj ? [{ cls: 'proj', pts: [[proj.lastTs, proj.from], [proj.lastTs + 12 * 7 * DAY, proj.at(12)]] }] : []),
+    ])}${projCard}`;
 }
 
 function subStrength() {
@@ -316,7 +370,16 @@ function subMeasures() {
     return `<tr><td>${l}</td><td>${fmt(m.cur[k], 1)}<span class="mute" style="font-size:13px;font-weight:400"> cm</span></td><td>${dl}</td></tr>`;
   }).join('');
   const inputs = Object.entries(MEASURES).map(([k, l]) => `<input data-m="${k}" inputmode="decimal" placeholder="${l} (cm)">`).join('');
-  return `<table>${rows}</table><p class="mute" style="font-size:13px">Écart sur ~3 mois.</p>
+  const projRows = Object.entries(MEASURES).map(([k, l]) => {
+    const pr = projectMeasure(k);
+    if (!pr) return '';
+    const g = MEASURE_GROUP[k];
+    const n = g ? state.sessions.filter((x) => x.group === g && daysAgo(x.date) < 28).length : null;
+    const hint = g ? `${GROUPS[g]} : ${n} séance${n > 1 ? 's' : ''} sur 4 semaines` : '';
+    return `<tr><td>${l}<br><span class="mute" style="font-size:12px">${hint}</span></td><td>${fmt(pr.at(8), 1)} cm</td><td><span class="${pr.perWeek > 0 ? 'up' : 'down'}">${pr.perWeek > 0 ? '+' : ''}${fmt(pr.at(8) - pr.from, 1)}</span></td></tr>`;
+  }).join('');
+  const projM = `<h2>Dans 8 semaines, si tu continues</h2>${projRows ? `<table>${projRows}</table>` : '<p class="mute">Il faut 2 mesures espacées d’au moins 3 semaines.</p>'}`;
+  return `<table>${rows}</table><p class="mute" style="font-size:13px">Écart sur ~3 mois.</p>${projM}
     <h2>Nouvelle mesure</h2><div class="form">${inputs}</div>
     <button class="primary" data-act="measure">Enregistrer</button>`;
 }
@@ -334,11 +397,11 @@ const shiftMonth = (ym, d) => {
   return iso(dt).slice(0, 7);
 };
 const volumeOf = (sessions) => sessions.reduce((a, s) => a + s.sets.reduce((b, x) => b + x.w * x.r, 0), 0);
-const delta = (cur, prev, unit, d = 0) => {
+const delta = (cur, prev, unit, d = 0, f = fmt) => {
   if (prev == null || !isFinite(prev) || prev === 0 && cur === 0) return '<i>&nbsp;</i>';
   const diff = cur - prev;
   if (Math.abs(diff) < 0.5 * 10 ** -d) return '<i class="mute">=</i>';
-  return `<i class="${diff > 0 ? 'up' : 'down'}">${diff > 0 ? '+' : ''}${fmt(diff, d)}${unit}</i>`;
+  return `<i class="${diff > 0 ? 'up' : 'down'}">${diff > 0 ? '+' : ''}${f(diff, d)}${unit}</i>`;
 };
 /** Number of exercises whose best estimated 1RM beat every earlier session (first time ever doesn't count). */
 function prCount(ym) {
@@ -363,6 +426,7 @@ function monthStats(ym) {
     sets: sessions.reduce((a, s) => a + s.sets.length, 0),
     volume: volumeOf(sessions) / 1000,
     prs: prCount(ym),
+    kcal: sessions.reduce((a, x) => a + sessionKcal(x), 0),
     weight: ws.length ? ws.reduce((a, w) => a + w.kg, 0) / ws.length : null,
   };
 }
@@ -377,7 +441,7 @@ function viewHistory() {
     ${kpi(fmt(cur.volume, 1) + '<small> t</small>', 'volume', delta(cur.volume, prev.volume, ' t', 1))}
     ${kpi(cur.prs ? '🏆 ' + cur.prs : '0', 'records', '<i>&nbsp;</i>')}
     ${kpi(cur.weight != null ? fmt(cur.weight, 1) + '<small> kg</small>' : '—', 'poids moyen', cur.weight != null && prev.weight != null ? delta(cur.weight, prev.weight, ' kg', 1) : '<i>&nbsp;</i>')}
-    ${kpi(cur.count ? fmt(cur.volume * 1000 / cur.count, 0).replace(/\B(?=(\d{3})+$)/g, ' ') + '<small> kg</small>' : '—', 'vol. / séance', '<i>&nbsp;</i>')}
+    ${kpi(cur.count ? kcalFmt(cur.kcal) + '<small> kcal</small>' : '—', 'brûlées', delta(cur.kcal, prev.kcal, '', 0, kcalFmt))}
   </div>`;
 
   const [y, m] = histMonth.split('-').map(Number);
@@ -402,7 +466,7 @@ function viewHistory() {
     const byEx = {};
     s.sets.forEach((x) => (byEx[x.ex] ||= []).push(`${fmt(x.w)}×${x.r}`));
     const detail = Object.entries(byEx).map(([e, v]) => `${esc(e)} ${v.join(' ')}`).join(' · ');
-    return `<div class="sess"><b>${niceDate(s.date)}</b> <span class="acc">${GROUPS[s.group]}</span><p>${detail}</p></div>`;
+    return `<div class="sess"><b>${niceDate(s.date)}</b> <span class="acc">${GROUPS[s.group]}</span> <span class="mute">≈ ${sessionKcal(s)} kcal</span><p>${detail}</p></div>`;
   }).join('');
   const nextOff = histMonth >= todayIso().slice(0, 7);
 
