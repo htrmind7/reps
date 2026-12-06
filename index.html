@@ -217,7 +217,7 @@ function projectWeight() {
   const last = pts[pts.length - 1];
   if (!last) return null;
   const recent = pts.filter((p) => ts(p.date) >= ts(last.date) - 56 * DAY);
-  if (recent.length < 5 || ts(last.date) - ts(recent[0].date) < 14 * DAY) return null;
+  if (daysAgo(last.date) > 21 || recent.length < 5 || ts(last.date) - ts(recent[0].date) < 14 * DAY) return null;
   const perWeek = linreg(recent.map((p) => [ts(p.date) / DAY, p.avg])) * 7;
   return { perWeek, from: last.avg, lastTs: ts(last.date), at: (w) => last.avg + perWeek * w };
 }
@@ -227,7 +227,7 @@ function projectMeasure(key) {
   const last = list[list.length - 1];
   if (!last) return null;
   const recent = list.filter((m) => ts(m.date) >= ts(last.date) - 120 * DAY);
-  if (recent.length < 2 || ts(last.date) - ts(recent[0].date) < 21 * DAY) return null;
+  if (daysAgo(last.date) > 75 || recent.length < 2 || ts(last.date) - ts(recent[0].date) < 21 * DAY) return null;
   const perWeek = linreg(recent.map((m) => [ts(m.date) / DAY, m[key]])) * 7;
   return { perWeek, from: last[key], at: (w) => last[key] + perWeek * w };
 }
@@ -283,7 +283,8 @@ function groupStats() {
     const days = last ? daysAgo(last) : null;
     const n28 = mine.filter((s) => daysAgo(s.date) < 28).length;
     // Overdue ratio, minus a penalty for groups already trained a lot: keeps "pecs every day" from winning.
-    const score = (WEIGHT[g] * Math.min(days ?? 14, 21)) / INTERVAL[g] - 0.15 * n28;
+    // Lifetime count breaks ties after a long break, when every group is equally overdue.
+    const score = (WEIGHT[g] * Math.min(days ?? 14, 21)) / INTERVAL[g] - 0.15 * n28 - 0.03 * mine.length;
     return { g, days, n28, score };
   });
 }
@@ -386,7 +387,7 @@ function subWeight() {
   const projCard = proj
     ? `<h2>Projection</h2><p class="mute" style="margin:0 0 6px">${Math.abs(proj.perWeek) < 0.05 ? 'Ton poids est stable.' : `Si tu continues comme ça (${proj.perWeek > 0 ? '+' : ''}${fmt(proj.perWeek, 2)} kg / semaine) :`}</p><table>${rowsP}</table>
        <p class="mute" style="font-size:12px">Droite tracée sur les 8 dernières semaines. Indicatif : ça ralentit avec le temps.</p>`
-    : '<h2>Projection</h2><p class="mute">Il faut au moins 5 pesées sur 2 semaines.</p>';
+    : '<h2>Projection</h2><p class="mute">Il faut au moins 5 pesées sur 2 semaines, dont une de moins de 3 semaines.</p>';
   return `<div class="big">${fmt(last.avg, 1)}<small>kg</small></div><div class="trend">${trend} · moyenne 7 jours</div>
     ${chart([
       { cls: 'raw', pts: pts.map((p) => [ts(p.date), p.raw]) },
@@ -434,7 +435,7 @@ function subMeasures() {
     const hint = g ? `${GROUPS[g]} : ${n} séance${n > 1 ? 's' : ''} sur 4 semaines` : '';
     return `<tr><td>${l}<br><span class="mute" style="font-size:12px">${hint}</span></td><td>${fmt(pr.at(8), 1)} cm</td><td><span class="${pr.perWeek > 0 ? 'up' : 'down'}">${pr.perWeek > 0 ? '+' : ''}${fmt(pr.at(8) - pr.from, 1)}</span></td></tr>`;
   }).join('');
-  const projM = `<h2>Dans 8 semaines, si tu continues</h2>${projRows ? `<table>${projRows}</table>` : '<p class="mute">Il faut 2 mesures espacées d’au moins 3 semaines.</p>'}`;
+  const projM = `<h2>Dans 8 semaines, si tu continues</h2>${projRows ? `<table>${projRows}</table>` : '<p class="mute">Il faut 2 mesures espacées d’au moins 3 semaines, dont une récente.</p>'}`;
   return `<table>${rows}</table><p class="mute" style="font-size:13px">Écart sur ~3 mois.</p>${projM}
     <h2>Nouvelle mesure</h2><div class="form">${inputs}</div>
     <button class="primary" data-act="measure">Enregistrer</button>`;
@@ -478,11 +479,11 @@ function monthStats(ym) {
   const ws = state.weights.filter((w) => w.date.startsWith(ym));
   return {
     sessions,
-    count: sessions.length,
+    count: new Set(sessions.map((x) => x.date)).size, // training days: Pecs + Abdos on one day is one session
     sets: sessions.reduce((a, s) => a + s.sets.length, 0),
     volume: volumeOf(sessions) / 1000,
     prs: prCount(ym),
-    kcal: sessions.reduce((a, x) => a + sessionKcal(x), 0),
+    kcal: sessions.filter((x) => x.sets.length).reduce((a, x) => a + sessionKcal(x), 0),
     weight: ws.length ? ws.reduce((a, w) => a + w.kg, 0) / ws.length : null,
   };
 }
@@ -497,7 +498,7 @@ function viewHistory() {
     ${kpi(fmt(cur.volume, 1) + '<small> t</small>', 'volume', delta(cur.volume, prev.volume, ' t', 1))}
     ${kpi(cur.prs ? '🏆 ' + cur.prs : '0', 'records', '<i>&nbsp;</i>')}
     ${kpi(cur.weight != null ? fmt(cur.weight, 1) + '<small> kg</small>' : '—', 'poids moyen', cur.weight != null && prev.weight != null ? delta(cur.weight, prev.weight, ' kg', 1) : '<i>&nbsp;</i>')}
-    ${kpi(cur.count ? kcalFmt(cur.kcal) + '<small> kcal</small>' : '—', 'brûlées', delta(cur.kcal, prev.kcal, '', 0, kcalFmt))}
+    ${kpi(cur.count ? kcalFmt(cur.kcal) + '<small> kcal</small>' : '—', 'brûlées', delta(cur.kcal, prev.kcal || null, '', 0, kcalFmt))}
   </div>`;
 
   const [y, m] = histMonth.split('-').map(Number);
@@ -522,7 +523,7 @@ function viewHistory() {
     const byEx = {};
     s.sets.forEach((x) => (byEx[x.ex] ||= []).push(`${fmt(x.w)}×${x.r}`));
     const detail = Object.entries(byEx).map(([e, v]) => `${esc(e)} ${v.join(' ')}`).join(' · ');
-    return `<div class="sess"><b>${niceDate(s.date)}</b> <span class="acc">${GROUPS[s.group]}</span> <span class="mute">≈ ${sessionKcal(s)} kcal</span><p>${detail}</p></div>`;
+    return `<div class="sess"><b>${niceDate(s.date)}</b> <span class="acc">${GROUPS[s.group]}</span> ${s.sets.length ? `<span class="mute">≈ ${sessionKcal(s)} kcal</span>` : ''}<p>${s.sets.length ? detail : s.exos ? esc(s.exos.join(' · ')) : 'Importé de Trainlab (sans charges)'}</p></div>`;
   }).join('');
   const nextOff = histMonth >= todayIso().slice(0, 7);
 
@@ -604,10 +605,21 @@ document.addEventListener('change', (e) => {
       try {
         const data = JSON.parse(txt);
         if (!Array.isArray(data.sessions)) throw new Error('format');
-        if (confirm('Remplacer toutes les données actuelles ?')) {
-          Object.assign(state, { sessions: [], weights: [], measures: [], custom: {}, ui: {} }, data);
-          save(); render();
+        const added = { s: 0, w: 0, m: 0 };
+        const haveS = new Set(state.sessions.map((x) => x.date + '|' + x.group));
+        data.sessions.forEach((x) => { if (!haveS.has(x.date + '|' + x.group)) { state.sessions.push(x); added.s++; } });
+        const haveW = new Set(state.weights.map((x) => x.date));
+        (data.weights || []).forEach((x) => { if (!haveW.has(x.date)) { state.weights.push(x); added.w++; } });
+        const haveM = new Set(state.measures.map((x) => x.date));
+        (data.measures || []).forEach((x) => { if (!haveM.has(x.date)) { state.measures.push(x); added.m++; } });
+        for (const [g, list] of Object.entries(data.custom || {})) {
+          state.custom[g] = [...new Set([...(state.custom[g] || []), ...list])];
         }
+        state.sessions.sort((a, b) => a.date.localeCompare(b.date));
+        state.weights.sort((a, b) => a.date.localeCompare(b.date));
+        state.measures.sort((a, b) => a.date.localeCompare(b.date));
+        save(); render();
+        alert(`Importé : ${added.s} séances, ${added.w} pesées, ${added.m} mesures.\nTes données existantes sont conservées.`);
       } catch { alert('Fichier invalide.'); }
     });
   }
