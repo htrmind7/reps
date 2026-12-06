@@ -64,8 +64,23 @@ td:nth-child(2){text-align:right;font-weight:700;font-size:18px}td:nth-child(3){
 .form{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
 .primary{background:var(--acc);color:var(--acc-ink);font-weight:700;border-radius:14px;padding:13px;width:100%;margin-top:10px}
 .ghostbtn{border:1px solid var(--line);border-radius:14px;padding:12px;flex:1;color:var(--mute);text-align:center}
-.heat{display:grid;grid-template-rows:repeat(7,1fr);grid-auto-flow:column;gap:4px}
-.heat i{aspect-ratio:1;border-radius:4px;background:var(--card)}.heat i.on{background:var(--acc)}.heat i.nope{visibility:hidden}
+.mnav{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.mnav b{font-size:20px;letter-spacing:-.02em}
+.mnav button{width:44px;height:44px;border-radius:12px;background:var(--card);font-size:22px;color:var(--text)}
+.mnav button:disabled{opacity:.25}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:18px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 10px;display:flex;flex-direction:column;gap:2px}
+.kpi b{font-size:24px;letter-spacing:-.03em;line-height:1.1}.kpi b small{font-size:12px;color:var(--mute);font-weight:500}
+.kpi span{font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:.08em}
+.kpi i{font-style:normal;font-size:12px;font-weight:600}
+.cal-h,.cal-g{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.cal-h span{text-align:center;font-size:11px;color:var(--mute);padding-bottom:6px;font-weight:600}
+.cal-g>i{display:block}
+.day{aspect-ratio:1;border-radius:11px;background:var(--card);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;color:var(--mute);border:1px solid transparent}
+.day b{font-size:15px;font-weight:600;line-height:1}.day span{font-size:9px;font-weight:700;text-transform:uppercase;min-height:10px}
+.day.on{background:var(--acc);color:var(--acc-ink)}
+.day.today{border-color:var(--text)}.day.sel{outline:2px solid var(--text);outline-offset:1px}
+.day.fut{opacity:.4}
 .sess{padding:14px 0;border-bottom:1px solid var(--line)}
 .sess b{text-transform:capitalize}.sess p{margin:4px 0 0;font-size:13px;color:var(--mute)}
 select{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;width:100%;margin-bottom:14px}
@@ -306,26 +321,97 @@ function subMeasures() {
     <button class="primary" data-act="measure">Enregistrer</button>`;
 }
 
+let histMonth = todayIso().slice(0, 7); // 'YYYY-MM'
+let histDay = null;
+
+const monthLabel = (ym) => {
+  const s = new Date(ym + '-01T12:00:00').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+const shiftMonth = (ym, d) => {
+  const dt = new Date(ym + '-01T12:00:00');
+  dt.setMonth(dt.getMonth() + d);
+  return iso(dt).slice(0, 7);
+};
+const volumeOf = (sessions) => sessions.reduce((a, s) => a + s.sets.reduce((b, x) => b + x.w * x.r, 0), 0);
+const delta = (cur, prev, unit, d = 0) => {
+  if (prev == null || !isFinite(prev) || prev === 0 && cur === 0) return '<i>&nbsp;</i>';
+  const diff = cur - prev;
+  if (Math.abs(diff) < 0.5 * 10 ** -d) return '<i class="mute">=</i>';
+  return `<i class="${diff > 0 ? 'up' : 'down'}">${diff > 0 ? '+' : ''}${fmt(diff, d)}${unit}</i>`;
+};
+/** Number of exercises whose best estimated 1RM beat every earlier session (first time ever doesn't count). */
+function prCount(ym) {
+  const best = {};
+  let n = 0;
+  [...state.sessions].sort((a, b) => a.date.localeCompare(b.date)).forEach((s) => {
+    const m = {};
+    s.sets.forEach((x) => { m[x.ex] = Math.max(m[x.ex] || 0, e1rm(x.w, x.r)); });
+    for (const [ex, v] of Object.entries(m)) {
+      if (best[ex] !== undefined && v > best[ex] + 1e-9 && s.date.startsWith(ym)) n++;
+      best[ex] = Math.max(best[ex] ?? 0, v);
+    }
+  });
+  return n;
+}
+function monthStats(ym) {
+  const sessions = state.sessions.filter((s) => s.date.startsWith(ym));
+  const ws = state.weights.filter((w) => w.date.startsWith(ym));
+  return {
+    sessions,
+    count: sessions.length,
+    sets: sessions.reduce((a, s) => a + s.sets.length, 0),
+    volume: volumeOf(sessions) / 1000,
+    prs: prCount(ym),
+    weight: ws.length ? ws.reduce((a, w) => a + w.kg, 0) / ws.length : null,
+  };
+}
+
 function viewHistory() {
-  const today = new Date(ts(todayIso()));
-  const dow = (today.getDay() + 6) % 7; // Monday = 0
-  const start = ts(todayIso()) - (dow + 15 * 7) * DAY;
-  const days = new Set(state.sessions.map((s) => s.date));
-  let cells = '';
-  for (let i = 0; i < 16 * 7; i++) {
-    const t = start + i * DAY;
-    const d = iso(new Date(t));
-    cells += `<i class="${days.has(d) ? 'on' : ''} ${t > ts(todayIso()) ? 'nope' : ''}"></i>`;
+  const cur = monthStats(histMonth);
+  const prev = monthStats(shiftMonth(histMonth, -1));
+  const kpi = (v, l, d) => `<div class="kpi"><b>${v}</b><span>${l}</span>${d}</div>`;
+  const kpis = `<div class="kpis">
+    ${kpi(cur.count, 'séances', delta(cur.count, prev.count, ''))}
+    ${kpi(cur.sets, 'séries', delta(cur.sets, prev.sets, ''))}
+    ${kpi(fmt(cur.volume, 1) + '<small> t</small>', 'volume', delta(cur.volume, prev.volume, ' t', 1))}
+    ${kpi(cur.prs ? '🏆 ' + cur.prs : '0', 'records', '<i>&nbsp;</i>')}
+    ${kpi(cur.weight != null ? fmt(cur.weight, 1) + '<small> kg</small>' : '—', 'poids moyen', cur.weight != null && prev.weight != null ? delta(cur.weight, prev.weight, ' kg', 1) : '<i>&nbsp;</i>')}
+    ${kpi(cur.count ? fmt(cur.volume * 1000 / cur.count, 0).replace(/\B(?=(\d{3})+$)/g, ' ') + '<small> kg</small>' : '—', 'vol. / séance', '<i>&nbsp;</i>')}
+  </div>`;
+
+  const [y, m] = histMonth.split('-').map(Number);
+  const first = new Date(y, m - 1, 1, 12);
+  const lead = (first.getDay() + 6) % 7; // Monday = 0
+  const nDays = new Date(y, m, 0).getDate();
+  const byDate = {};
+  cur.sessions.forEach((s) => (byDate[s.date] ||= []).push(s));
+  let cells = '<i></i>'.repeat(lead);
+  for (let d = 1; d <= nDays; d++) {
+    const date = `${histMonth}-${String(d).padStart(2, '0')}`;
+    const ss = byDate[date];
+    const tag = ss ? GROUPS[ss[0].group].slice(0, 3) + (ss.length > 1 ? '+' : '') : '';
+    const cls = [ss ? 'on' : '', date === todayIso() ? 'today' : '', date === histDay ? 'sel' : '', date > todayIso() ? 'fut' : ''].join(' ');
+    cells += `<button class="day ${cls}" data-act="day" data-date="${date}"${ss ? '' : ' disabled'}><b>${d}</b><span>${tag}</span></button>`;
   }
-  const list = [...state.sessions].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40).map((s) => {
+  const head = ['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((d) => `<span>${d}</span>`).join('');
+
+  const shown = (histDay ? cur.sessions.filter((s) => s.date === histDay) : cur.sessions)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const list = shown.map((s) => {
     const byEx = {};
     s.sets.forEach((x) => (byEx[x.ex] ||= []).push(`${fmt(x.w)}×${x.r}`));
     const detail = Object.entries(byEx).map(([e, v]) => `${esc(e)} ${v.join(' ')}`).join(' · ');
     return `<div class="sess"><b>${niceDate(s.date)}</b> <span class="acc">${GROUPS[s.group]}</span><p>${detail}</p></div>`;
   }).join('');
-  const total = state.sessions.filter((s) => daysAgo(s.date) < 30).length;
-  return `<h1>Historique</h1><div class="trend"><span class="big" style="font-size:40px">${total}</span> <span class="mute">séances sur 30 jours</span></div>
-    <div class="heat">${cells}</div><h2>Séances</h2>${list || '<p class="empty">Rien pour l’instant.</p>'}
+  const nextOff = histMonth >= todayIso().slice(0, 7);
+
+  return `<h1>Historique</h1>
+    <div class="mnav"><button data-act="month" data-d="-1">‹</button><b>${monthLabel(histMonth)}</b>
+    <button data-act="month" data-d="1" ${nextOff ? 'disabled' : ''}>›</button></div>
+    ${kpis}
+    <div class="cal"><div class="cal-h">${head}</div><div class="cal-g">${cells}</div></div>
+    <h2>${histDay ? niceDate(histDay) : 'Séances du mois'}</h2>${list || '<p class="empty">Aucune séance.</p>'}
     <h2>Données</h2><div class="row"><button class="ghostbtn" data-act="export">Exporter</button>
     <button class="ghostbtn" data-act="import">Importer</button></div>
     <input type="file" id="file" accept="application/json" hidden>`;
@@ -380,6 +466,8 @@ document.addEventListener('click', (e) => {
       a.download = `reps-${todayIso()}.json`; a.click(); break;
     }
     case 'import': $('#file').click(); break;
+    case 'month': histMonth = shiftMonth(histMonth, +el.dataset.d); histDay = null; render(); break;
+    case 'day': histDay = histDay === el.dataset.date ? null : el.dataset.date; render(); break;
   }
 });
 
