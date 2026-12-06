@@ -28,7 +28,14 @@ nav button.on{color:var(--acc-ink);background:var(--acc)}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px 16px;text-align:left;min-height:96px;display:flex;flex-direction:column;justify-content:space-between;transition:transform .08s}
 .tile:active{transform:scale(.97)}
 .tile b{font-size:22px;letter-spacing:-.02em}.tile span{font-size:13px;color:var(--mute)}
-.tile.fresh span{color:var(--acc)}
+.tile.rec{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}.tile.rec span{color:var(--acc)}
+.advice{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:14px;padding:14px 16px;font-size:17px}
+.warn{margin-top:8px;font-size:13px;color:#ffb347}
+.week{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.wd{background:var(--card);border-radius:11px;padding:8px 0;text-align:center;display:flex;flex-direction:column;gap:3px;border:1px solid transparent;min-width:0}
+.wd span{font-size:10px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+.wd b{font-size:11px;color:var(--mute);min-height:14px;overflow:hidden;white-space:nowrap}
+.wd.on{background:var(--acc)}.wd.on span,.wd.on b{color:var(--acc-ink)}.wd.today{border-color:var(--text)}
 .top{display:flex;align-items:center;gap:12px;margin:8px 0 18px}
 .top h1{margin:0}.back{font-size:26px;color:var(--mute);padding:4px 8px 4px 0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}
@@ -264,17 +271,66 @@ function viewToday() {
   return g ? viewGroup(g) : viewPicker();
 }
 
+/** Rest days each group is allowed before it counts as "due"; lower = comes back sooner. */
+const INTERVAL = { pecs: 6, dos: 6, jambes: 7, epaules: 7, bras: 7, abdos: 5 };
+const MIN_REST_DAYS = 2;
+/** Big groups come first; arms and abs are often worked indirectly, so they get less urgency. */
+const WEIGHT = { pecs: 1, dos: 1, jambes: 1, epaules: 1, bras: 0.6, abdos: 0.6 };
+function groupStats() {
+  return Object.keys(GROUPS).map((g) => {
+    const mine = state.sessions.filter((s) => s.group === g);
+    const last = mine.map((s) => s.date).sort().pop();
+    const days = last ? daysAgo(last) : null;
+    const n28 = mine.filter((s) => daysAgo(s.date) < 28).length;
+    // Overdue ratio, minus a penalty for groups already trained a lot: keeps "pecs every day" from winning.
+    const score = (WEIGHT[g] * Math.min(days ?? 14, 21)) / INTERVAL[g] - 0.15 * n28;
+    return { g, days, n28, score };
+  });
+}
+function advice() {
+  if (!state.sessions.length) return null;
+  const stats = groupStats();
+  const ok = stats.filter((x) => x.days == null || x.days >= MIN_REST_DAYS);
+  const ranked = (ok.length ? ok : stats).sort((a, b) => b.score - a.score);
+  const total28 = stats.reduce((a, x) => a + x.n28, 0);
+  const top = [...stats].sort((a, b) => b.n28 - a.n28)[0];
+  const skew = total28 >= 6 && top.n28 / total28 >= 0.4 ? top : null;
+  return { best: ranked[0], alt: ranked[1], skew, total28 };
+}
+const since = (x) => (x.days == null ? 'jamais travaillé' : `dernière fois ${ago(x.days)}`);
+function adviceCard() {
+  const a = advice();
+  if (!a) return '<div class="advice"><span class="mute">Choisis un groupe pour démarrer : je te conseillerai ensuite.</span></div>';
+  return `<div class="advice"><div>Je te conseille <b class="acc">${GROUPS[a.best.g]}</b>
+    <span class="mute">· ${since(a.best)}, ${a.best.n28}× sur 4 sem.</span></div>
+    ${a.alt ? `<div class="mute" style="font-size:13px;margin-top:4px">Sinon : ${GROUPS[a.alt.g]} (${since(a.alt)})</div>` : ''}
+    ${a.skew ? `<div class="warn">${GROUPS[a.skew.g]} = ${Math.round((a.skew.n28 / a.total28) * 100)} % de tes séances sur 4 semaines</div>` : ''}</div>`;
+}
+function weekStrip() {
+  const cells = [];
+  for (let i = 6; i >= 0; i--) {
+    const date = iso(new Date(ts(todayIso()) - i * DAY));
+    const ss = state.sessions.filter((s) => s.date === date);
+    const label = new Date(ts(date)).toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '');
+    const tag = ss.length ? ss.map((x) => GROUPS[x.group].slice(0, 3)).join('+') : '·';
+    cells.push(`<div class="wd ${ss.length ? 'on' : ''} ${i === 0 ? 'today' : ''}"><span>${label}</span><b>${tag}</b></div>`);
+  }
+  return `<div class="week">${cells.join('')}</div>`;
+}
+
 function viewPicker() {
+  const adv = advice();
+  const stats = Object.fromEntries(groupStats().map((x) => [x.g, x]));
   const tiles = Object.entries(GROUPS).map(([k, name]) => {
-    const last = lastGroupDate(k);
     const done = todaySession(k);
-    const sub = done ? 'fait aujourd’hui' : last ? ago(daysAgo(last)) : 'jamais';
-    const fresh = !done && last && daysAgo(last) >= 4;
-    return `<button class="tile ${fresh ? 'fresh' : ''}" data-act="pick" data-g="${k}"><b>${name}</b><span>${sub}</span></button>`;
+    const x = stats[k];
+    const sub = done ? 'fait aujourd’hui' : x.days != null ? `${ago(x.days)} · ${x.n28}×` : 'jamais';
+    const rec = adv && adv.best.g === k && !done;
+    return `<button class="tile ${rec ? 'rec' : ''}" data-act="pick" data-g="${k}"><b>${name}</b><span>${sub}</span></button>`;
   }).join('');
   const todayW = state.weights.find((w) => w.date === todayIso());
   const lastW = state.weights.slice(-1)[0];
-  return `<h1>On travaille quoi ?</h1><div class="grid">${tiles}</div>
+  return `<h1>On travaille quoi ?</h1>${adviceCard()}<h2>7 derniers jours</h2>${weekStrip()}<h2>Choisir</h2><div class="grid">${tiles}</div>
     <h2>Poids du matin</h2>
     <div class="row"><div class="step"><label><input id="wIn" inputmode="decimal" placeholder="${lastW ? fmt(lastW.kg, 1) : '75'}" value="${todayW ? fmt(todayW.kg, 1) : ''}"><small>kg</small></label></div>
     <button class="ok" data-act="weight">✓</button></div>`;
