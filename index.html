@@ -605,6 +605,7 @@ document.addEventListener('change', (e) => {
   } else if (t.id === 'exSel') { strengthEx = t.value; render(); }
   else if (t.id === 'file' && t.files[0]) {
     t.files[0].text().then((txt) => {
+      let done = '';
       try {
         const data = JSON.parse(txt);
         if (!Array.isArray(data.sessions)) throw new Error('format');
@@ -621,9 +622,11 @@ document.addEventListener('change', (e) => {
         state.sessions.sort((a, b) => a.date.localeCompare(b.date));
         state.weights.sort((a, b) => a.date.localeCompare(b.date));
         state.measures.sort((a, b) => a.date.localeCompare(b.date));
-        save(); render();
-        alert(`Importé : ${added.s} séances, ${added.w} pesées, ${added.m} mesures.\nTes données existantes sont conservées.`);
-      } catch { alert('Fichier invalide.'); }
+        save();
+        done = `Importé : ${added.s} séances, ${added.w} pesées, ${added.m} mesures.\nTes données existantes sont conservées.`;
+      } catch (err) { alert(`Fichier invalide (${err.message}).`); return; }
+      render();
+      alert(done);
     });
   }
 });
@@ -640,7 +643,11 @@ document.addEventListener('keydown', (e) => {
 });
 
 render();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) location.reload(); });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 </script>
 </body>
 </html>
